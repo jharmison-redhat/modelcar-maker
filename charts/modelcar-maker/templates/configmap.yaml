@@ -46,10 +46,22 @@ data:
     [models]
     cleanup = {{ toToml .Values.workspace.modelCleanup }}
     {{- $models := list }}
+    {{- $aliases := list }}
+    {{- $keys := dict }}
     {{- range $model := .Values.models }}
     {{- with $model.repo }}
-    {{- $models = append $models . }}
+    {{- $key := include "modelcar-maker.model-key" $model }}
+    {{- if has $key (list "default" "cleanup") }}
+    {{- fail (printf "model key %s collides with the [models] control keys default and cleanup" (quote $key)) }}
     {{- end }}
+    {{- if hasKey $keys $key }}
+    {{- fail (printf "duplicate model key %s: every model entry must render a unique config key" (quote $key)) }}
+    {{- end }}
+    {{- $_ := set $keys $key true }}
+    {{- $models = append $models $key }}
+    {{- if ne $key $model.repo }}
+    {{- $aliases = append $aliases $model }}
+    {{- else }}
     {{- with $model.files }}
     {{ quote $model.repo }}.files = {{ toToml . }}
     {{- end }}
@@ -57,4 +69,18 @@ data:
     {{ quote $model.repo }}.tag = {{ quote . }}
     {{- end }}
     {{- end }}
+    {{- end }}
+    {{- end }}
     default = {{ toToml $models }}
+    {{- /* All [models]-level keys (dotted entries, default) must precede the aliased table headers: after a TOML table header, bare keys re-scope into that sub-table. */}}
+    {{- range $model := $aliases }}
+    {{- $key := include "modelcar-maker.model-key" $model }}
+    [models.{{ quote $key }}]
+    repo_id = {{ quote $model.repo }}
+    {{- with $model.files }}
+    files = {{ toToml . }}
+    {{- end }}
+    {{- with $model.tag }}
+    tag = {{ quote . }}
+    {{- end }}
+    {{- end }}

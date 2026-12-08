@@ -139,14 +139,22 @@ Create the job image name
 {{- end -}}
 
 {{/*
+Render the config key modelcar-maker keys a model by
+(called with a model as a map, with repo and optional name keys)
+*/}}
+{{- define "modelcar-maker.model-key" -}}
+{{- default .repo .name -}}
+{{- end -}}
+
+{{/*
 Render the normalized tag, as modelcar-maker will render it
-(called with a model as a map, with repo and optional tag keys)
+(called with a model as a map, with repo, optional name, and optional tag keys)
 */}}
 {{- define "modelcar-maker.normalized-tag" -}}
 {{- if .tag -}}
   {{- .tag -}}
 {{- else -}}
-  {{- printf "%s-modelcar" .repo | replace "/" "--" | replace "." "_" | lower -}}
+  {{- printf "%s-modelcar" (include "modelcar-maker.model-key" .) | replace "/" "--" | replace "." "_" | lower -}}
 {{- end -}}
 {{- end -}}
 
@@ -158,7 +166,7 @@ API per-model (e.g. Data Science Connections)
 {{- if .tag -}}
   {{- .tag | replace "--" "-" | replace "_" "-" | lower | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
-  {{- printf "%s-modelcar" .repo | replace "/" "-" | replace "." "-" | replace "_" "-" | lower | trunc 63 | trimSuffix "-" -}}
+  {{- printf "%s-modelcar" (include "modelcar-maker.model-key" .) | replace "/" "-" | replace "." "-" | replace "_" "-" | lower | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- end -}}
 

@@ -28,6 +28,7 @@
         "type": "object",
         "properties": {
           "repo": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$" },
           "files": { "type": "array", "items": { "type": "string", "minLength": 1 } },
           "tag": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$" },
           "hidden": { "type": "boolean" }
