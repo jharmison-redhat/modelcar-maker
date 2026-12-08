@@ -80,12 +80,20 @@ def reconcile_model_files(stage: Path, expected_files: set[Path]) -> None:
 
 
 class Model(BaseModel):
-    """Represents a model and all its files"""
+    """Represents a model and all its files.
+
+    files is the invoked entry's own selection: empty means the whole repo, and every selected file must exist
+    at the pinned revision. retain_files and retain_whole_repo carry the config-wide union of [models]
+    selections for this repo and are lenient: retain files absent upstream are dropped with a warning instead
+    of failing the run, and retained files are downloaded and kept alongside the own selection.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     repo_id: str
     files: list[str] = Field(default_factory=list)
+    retain_files: list[str] = Field(default_factory=list)
+    retain_whole_repo: bool = False
     commit: Optional[str] = None
 
     @field_validator("repo_id")
@@ -121,13 +129,31 @@ class Model(BaseModel):
         else:
             expected_files = repo_files
 
+        if not self.files or self.retain_whole_repo:
+            retained_files = repo_files
+        elif self.retain_files:
+            requested = set()
+            for name in self.retain_files:
+                try:
+                    requested.add(_relative_file(name))
+                except ValueError as error:
+                    logger.warning(f"Skipping malformed retained file path for {self.repo_id}: {error}")
+            retained_files = requested & repo_files
+            stale = requested - repo_files
+            if stale:
+                names = ", ".join(sorted(str(path) for path in stale))
+                logger.warning(f"Retained files are not present in {self.repo_id} at {sha}, skipping: {names}")
+        else:
+            retained_files = set()
+        expected_files = expected_files | retained_files
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
         stage = Path(tempfile.mkdtemp(prefix=f".{self.path.name}.stage-", dir=self.path.parent))
         cache: Optional[Path] = None
         try:
             cache = Path(tempfile.mkdtemp(prefix=f".{self.path.name}.hf-cache-", dir=self.path.parent))
             seed_directory(self.path, stage)
-            if not self.files:
+            if expected_files == repo_files:
                 logger.info(f"Downloading snapshot of {self.repo_id} at {sha} to {stage}")
                 snapshot_download(  # pyright: ignore[reportCallIssue]
                     self.repo_id,
@@ -137,13 +163,13 @@ class Model(BaseModel):
                     tqdm_class=tqdm_rich if progress else _DisabledTqdm,  # pyright: ignore[reportArgumentType]
                 )
             else:
-                for filename in self.files:
+                for filename in sorted(expected_files, key=str):
                     logger.info(f"Downloading {filename} from {self.repo_id} at {sha} to {stage / filename}")
                     hf_hub_download(  # pyright: ignore[reportCallIssue]
                         repo_id=self.repo_id,
                         revision=sha,
                         local_dir=stage,
-                        filename=filename,
+                        filename=str(filename),
                         cache_dir=cache,
                         tqdm_class=tqdm_rich if progress else _DisabledTqdm,  # pyright: ignore[reportArgumentType]
                     )

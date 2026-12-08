@@ -27,7 +27,7 @@ class FakeBase:
 
 
 class FakeModel:
-    def __init__(self, repo_id, files):
+    def __init__(self, repo_id, files, retain_files=None, retain_whole_repo=False):
         self.repo_id = repo_id
         self.path = MODEL_DIR / repo_id
         self.path.mkdir(parents=True, exist_ok=True)

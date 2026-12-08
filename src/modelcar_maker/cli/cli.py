@@ -16,7 +16,9 @@ from ..image import ModelcarImage
 from ..image import SaCredentials
 from ..image import Skopeo
 from ..model import Model
+from ..util import compute_repo_unions
 from ..util import make_logger
+from ..util import normalize
 from ..util import resolve_model_entries
 from ..util import settings
 
@@ -238,6 +240,7 @@ def build(
         else:
             models = [repo_id]
         entries = resolve_model_entries(settings.models, models)
+        repo_unions = compute_repo_unions(settings.models)
     except Exception as error:
         if output == "json":
             typer.echo(
@@ -273,7 +276,7 @@ def build(
     base_prepared = False
     operation_error: str | None = None
 
-    logger.info(f"Processing the following model repo_id list: {models}")
+    logger.info(f"Processing the following model keys: {models}")
     for model_key in models:
         model_started = time.monotonic()
         entry = entries[model_key]
@@ -287,11 +290,23 @@ def build(
         pushed_digest: str | None = None
         try:
             _emit(f"Processing {model_key}", text_output)
-            model_files = files if files else entry.files
-            model = Model(repo_id=entry.repo_id, files=model_files)
+            union = repo_unions.get(normalize(entry.repo_id))
+            include_files = files if files else entry.files
+            model = Model(
+                repo_id=entry.repo_id,
+                files=entry.files,
+                retain_files=sorted(union.files) if union is not None and not union.full else [],
+                retain_whole_repo=union is not None and union.full,
+            )
             modelcar_tag = tag if tag is not None else entry.tag
             image = ModelcarImage(
-                base_image=base, skopeo=skopeo, model=model, registry=registry, repository=repository, tag=modelcar_tag
+                base_image=base,
+                skopeo=skopeo,
+                model=model,
+                registry=registry,
+                repository=repository,
+                tag=modelcar_tag,
+                include_files=include_files,
             )
             if skip_if_exists and image.exists_remote():
                 _emit(f"Skipping build of {image.tagged_image} as it exists in the registry", text_output)

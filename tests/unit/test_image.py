@@ -1,13 +1,16 @@
 import base64
 import hashlib
+import importlib
 import json
 import os
 import stat
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
 import modelcar_maker.image.credentials as credentials_module
 import modelcar_maker.image.image as image_module
@@ -18,6 +21,7 @@ from modelcar_maker.image.credentials import SaCredentials
 from modelcar_maker.image.credentials import write_sa_authfile
 from modelcar_maker.image.image import _reference_at_digest
 from modelcar_maker.model import Model
+from modelcar_maker.util import normalize
 
 CONFIG = b'{"architecture":"amd64","os":"linux"}'
 
@@ -303,6 +307,177 @@ def test_build_removes_partial_layout_without_index(tmp_path: Path, monkeypatch)
     assert not (image.layout_dir / "stale").exists()
     assert (image.layout_dir / "fresh").read_text() == "fresh"
     assert build_arguments["model_files"] == [visible_model_file]
+
+
+def make_populated_model(tmp_path: Path, monkeypatch, files: dict[str, str]) -> Model:
+    monkeypatch.chdir(tmp_path)
+    model = Model(repo_id="org/model", commit="a" * 40)
+    model.path.mkdir(parents=True)
+    for name, contents in files.items():
+        target = model.path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(contents)
+    return model
+
+
+def capture_layer_arguments(tmp_path: Path, monkeypatch, model: Model, include_files: list[str] | None = None) -> dict:
+    kwargs: dict[str, Any] = {} if include_files is None else {"include_files": include_files}
+    image = ModelcarImage(
+        base_image=make_base(tmp_path / "base"),
+        model=model,
+        skopeo=Skopeo(),
+        registry="registry",
+        repository="repository",
+        **kwargs,
+    )
+
+    def copy_to(self: BaseImage, dest: Path) -> None:
+        dest.mkdir(parents=True, exist_ok=True)
+
+    captured: dict = {}
+
+    def build_layers(**kwargs) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(BaseImage, "copy_to", copy_to)
+    monkeypatch.setattr(image_module, "oci_layers_on_top", build_layers)
+
+    image.build()
+    return captured
+
+
+def test_include_files_limits_layers_and_modelcard_to_selection(tmp_path: Path, monkeypatch) -> None:
+    model = make_populated_model(
+        tmp_path, monkeypatch, {"README.md": "card", "weights/a.bin": "A", "weights/b.bin": "B"}
+    )
+
+    captured = capture_layer_arguments(tmp_path, monkeypatch, model, ["weights/a.bin", "README.md"])
+
+    assert captured["model_files"] == [model.path / "weights" / "a.bin"]
+    assert captured["modelcard"] == model.path / "README.md"
+
+
+def test_include_files_drops_model_card_when_not_selected(tmp_path: Path, monkeypatch) -> None:
+    model = make_populated_model(
+        tmp_path, monkeypatch, {"README.md": "card", "weights/a.bin": "A", "weights/b.bin": "B"}
+    )
+
+    captured = capture_layer_arguments(tmp_path, monkeypatch, model, ["weights/b.bin"])
+
+    assert captured["model_files"] == [model.path / "weights" / "b.bin"]
+    assert captured["modelcard"] is None
+
+
+def test_empty_include_files_layers_everything_in_model_dir(tmp_path: Path, monkeypatch) -> None:
+    model = make_populated_model(
+        tmp_path,
+        monkeypatch,
+        {
+            "README.md": "card",
+            "weights/a.bin": "A",
+            "weights/b.bin": "B",
+            ".cache/huggingface/download/weights/a.bin.metadata": "metadata",
+        },
+    )
+
+    captured = capture_layer_arguments(tmp_path, monkeypatch, model, [])
+
+    assert sorted(captured["model_files"]) == sorted(
+        [model.path / "weights" / "a.bin", model.path / "weights" / "b.bin"]
+    )
+    assert captured["modelcard"] == model.path / "README.md"
+
+
+def failing_build(tmp_path: Path, monkeypatch, model: Model, include_files: list[str]) -> tuple[ModelcarImage, dict]:
+    image = ModelcarImage(
+        base_image=make_base(tmp_path / "base"),
+        model=model,
+        skopeo=Skopeo(),
+        registry="registry",
+        repository="repository",
+        include_files=include_files,
+    )
+    monkeypatch.setattr(BaseImage, "copy_to", lambda self, dest: dest.mkdir(parents=True, exist_ok=True))
+    staged: dict = {}
+    monkeypatch.setattr(image_module, "oci_layers_on_top", lambda **kwargs: staged.update(kwargs))
+    return image, staged
+
+
+def test_include_files_with_missing_member_fails_build_naming_it(tmp_path: Path, monkeypatch) -> None:
+    model = make_populated_model(tmp_path, monkeypatch, {"README.md": "card", "weights/a.bin": "A"})
+    image, staged = failing_build(tmp_path, monkeypatch, model, ["weights/missing.bin"])
+
+    with pytest.raises(RuntimeError, match="weights/missing.bin"):
+        image.build()
+
+    assert staged == {}
+
+
+def test_include_files_with_partial_match_fails_naming_only_the_missing_member(tmp_path: Path, monkeypatch) -> None:
+    model = make_populated_model(
+        tmp_path, monkeypatch, {"README.md": "card", "weights/a.bin": "A", "weights/b.bin": "B"}
+    )
+    image, staged = failing_build(tmp_path, monkeypatch, model, ["weights/a.bin", "weights/missing.bin"])
+
+    with pytest.raises(RuntimeError) as excinfo:
+        image.build()
+
+    message = str(excinfo.value)
+    assert "weights/missing.bin" in message
+    assert "weights/a.bin" not in message
+    assert staged == {}
+
+
+def test_include_files_with_interior_dotdot_member_never_matches_and_fails(tmp_path: Path, monkeypatch) -> None:
+    model = make_populated_model(tmp_path, monkeypatch, {"weights/a.bin": "A"})
+    image, staged = failing_build(tmp_path, monkeypatch, model, ["weights/../a.bin"])
+
+    with pytest.raises(RuntimeError, match=r"weights/\.\./a\.bin"):
+        image.build()
+
+    assert staged == {}
+
+
+@pytest.mark.parametrize("include_files", [None, []], ids=["absent", "empty"])
+def test_absent_or_empty_selection_builds_everything_without_error(
+    tmp_path: Path, monkeypatch, include_files: list[str] | None
+) -> None:
+    model = make_populated_model(
+        tmp_path, monkeypatch, {"README.md": "card", "weights/a.bin": "A", "weights/b.bin": "B"}
+    )
+
+    captured = capture_layer_arguments(tmp_path, monkeypatch, model, include_files)
+
+    assert sorted(captured["model_files"]) == sorted(
+        [model.path / "weights" / "a.bin", model.path / "weights" / "b.bin"]
+    )
+    assert captured["modelcard"] == model.path / "README.md"
+
+
+def test_cli_reports_model_failed_when_build_selection_names_missing_file(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    model_dir = Path("models") / normalize("org/model")
+    model_dir.mkdir(parents=True)
+    (model_dir / "README.md").write_text("card")
+    (model_dir / "a.bin").write_text("A")
+    write_layout(Path("tmp/base"), "new")
+
+    def download(self: Model, progress: bool = True) -> dict[str, int]:
+        self.commit = "a" * 40
+        return {"payload_files": 2, "payload_bytes": 4}
+
+    monkeypatch.setattr(Model, "download", download)
+    cli_module = importlib.import_module("modelcar_maker.cli.cli")
+    result = CliRunner().invoke(
+        cli_module.cli,
+        ["org/model", "-f", "missing.bin", "--output", "json", "--no-push", "--no-pull", "--no-skip-if-exists"],
+    )
+
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)
+    assert data["status"] == "failed"
+    assert data["results"][0]["status"] == "failed"
+    assert "missing.bin" in data["results"][0]["error"]
 
 
 def test_image_boundary_validation_and_extra_fields(tmp_path: Path) -> None:

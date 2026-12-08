@@ -27,11 +27,13 @@ class FakeBase:
 
 class FakeModel:
     created: list[tuple[str, list[str]]] = []
+    retained: list[tuple[list[str], bool]] = []
 
-    def __init__(self, repo_id, files):
+    def __init__(self, repo_id, files, retain_files=None, retain_whole_repo=False):
         self.repo_id = repo_id
         self.path = Path(repo_id)
         type(self).created.append((repo_id, list(files)))
+        type(self).retained.append((list(retain_files or []), bool(retain_whole_repo)))
 
     def download(self, progress=True):
         return {"payload_files": 1, "payload_bytes": 1}
@@ -42,13 +44,15 @@ class FakeModel:
 
 class FakeImage:
     created: list[dict] = []
+    include_files: list[list[str]] = []
 
-    def __init__(self, base_image, model, registry, repository, tag=None, **kwargs):
+    def __init__(self, base_image, model, registry, repository, tag=None, include_files=None, **kwargs):
         self.model = model
         self.tag = tag
         self.tagged_image = f"{registry}/{repository}:{tag if tag is not None else model.repo_id}"
         self.layout_dir = Path(model.repo_id)
         type(self).created.append({"repo_id": model.repo_id, "tag": tag})
+        type(self).include_files.append(list(include_files or []))
 
     def exists_remote(self):
         return False
@@ -68,7 +72,9 @@ class FakeImage:
 
 def configure(monkeypatch, models, entries=None):
     FakeModel.created = []
+    FakeModel.retained = []
     FakeImage.created = []
+    FakeImage.include_files = []
     monkeypatch.setattr(cli_module, "Skopeo", FakeSkopeo)
     monkeypatch.setattr(cli_module, "BaseImage", FakeBase)
     monkeypatch.setattr(cli_module, "Model", FakeModel)
@@ -131,13 +137,14 @@ def test_tag_flag_wins_over_entry_tag(monkeypatch):
     assert FakeImage.created == [{"repo_id": "alias", "tag": "cli-tag"}]
 
 
-def test_files_flag_wins_over_entry_files(monkeypatch):
+def test_files_flag_overrides_build_selection_without_shrinking_download(monkeypatch):
     configure(monkeypatch, models=["alias"], entries={"alias": {"files": ["a.bin"]}})
 
     result = runner.invoke(cli_module.cli, ["-f", "cli.bin", "--output", "json", "--no-push"])
 
     assert result.exit_code == 0
-    assert FakeModel.created == [("alias", ["cli.bin"])]
+    assert FakeModel.created == [("alias", ["a.bin"])]
+    assert FakeImage.include_files == [["cli.bin"]]
 
 
 def test_processing_message_shows_config_key(monkeypatch):
@@ -200,3 +207,63 @@ def test_validation_error_in_text_mode_exits_as_bad_parameter(monkeypatch):
 
     assert result.exit_code == 2
     assert "repos_id" in result.stderr
+
+
+def test_same_repo_entries_download_union_and_build_own_selections(monkeypatch):
+    configure(
+        monkeypatch,
+        models=["one", "two"],
+        entries={
+            "one": {"repo_id": "real/repo", "files": ["a.bin"], "tag": "tag-one"},
+            "two": {"repo_id": "real/repo", "files": ["b.bin"], "tag": "tag-two"},
+        },
+    )
+
+    result = runner.invoke(cli_module.cli, ["--output", "json", "--no-push"])
+
+    assert result.exit_code == 0
+    assert FakeModel.created == [("real/repo", ["a.bin"]), ("real/repo", ["b.bin"])]
+    assert FakeModel.retained == [(["a.bin", "b.bin"], False), (["a.bin", "b.bin"], False)]
+    assert FakeImage.created == [
+        {"repo_id": "real/repo", "tag": "tag-one"},
+        {"repo_id": "real/repo", "tag": "tag-two"},
+    ]
+    assert FakeImage.include_files == [["a.bin"], ["b.bin"]]
+
+
+def test_whole_repo_sibling_makes_union_full_for_selected_entry(monkeypatch):
+    configure(
+        monkeypatch,
+        models=["one", "two"],
+        entries={
+            "one": {"repo_id": "real/repo", "files": ["a.bin"]},
+            "two": {"repo_id": "real/repo"},
+        },
+    )
+
+    result = runner.invoke(cli_module.cli, ["--output", "json", "--no-push"])
+
+    assert result.exit_code == 0
+    assert FakeModel.created == [("real/repo", ["a.bin"]), ("real/repo", [])]
+    assert FakeModel.retained == [([], True), ([], True)]
+    assert FakeImage.include_files == [["a.bin"], []]
+
+
+def test_positional_repo_id_joins_config_alias_union_via_retain(monkeypatch):
+    configure(monkeypatch, models=[], entries={"alias": {"repo_id": "some/repo", "files": ["x.bin"]}})
+
+    result = runner.invoke(cli_module.cli, ["some/repo", "--output", "json", "--no-push"])
+
+    assert result.exit_code == 0
+    assert FakeModel.created == [("some/repo", [])]
+    assert FakeModel.retained == [(["x.bin"], False)]
+    assert FakeImage.include_files == [[]]
+
+
+def test_invocation_without_entries_requests_no_retention(monkeypatch):
+    configure(monkeypatch, models=[])
+
+    result = runner.invoke(cli_module.cli, ["some/repo", "--output", "json", "--no-push"])
+
+    assert result.exit_code == 0
+    assert FakeModel.retained == [([], False)]

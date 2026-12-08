@@ -12,12 +12,16 @@ from .helpers import seed_directory
 from .helpers import walk
 from .logging import logger
 from .logging import make_logger
+from .models import RepoUnion
+from .models import compute_repo_unions
 
 __all__ = [
     "ModelEntry",
+    "RepoUnion",
     "Truthy",
     "atomic_replace_directory",
     "cleanup",
+    "compute_repo_unions",
     "logger",
     "make_logger",
     "normalize",

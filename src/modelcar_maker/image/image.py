@@ -17,6 +17,7 @@ from olot.basics import oci_layers_on_top
 from olot.enums import RemoveOriginals
 from pydantic import BaseModel
 from pydantic import ConfigDict
+from pydantic import Field
 from pydantic import field_validator
 
 from ..__version__ import version as modelcar_maker_version
@@ -299,6 +300,8 @@ class ModelcarImage(BaseModel):
     registry: str
     repository: str
     tag: Optional[str] = None
+    # Build-scoped layer selection: absent or empty layers everything in the model directory.
+    include_files: list[str] = Field(default_factory=list)
 
     @field_validator("registry", "repository")
     @classmethod
@@ -381,6 +384,20 @@ class ModelcarImage(BaseModel):
         annotations = {k: v.format(**self._rendered_labels) for k, v in settings.image.annotations.items()}
         logger.debug(f"Rendered annotations: {annotations}")
         model_card, model_files = self.model.model_files()
+        if self.include_files:
+            selected = {Path(item) for item in self.include_files}
+            available = {file.relative_to(self.model.path) for file in model_files}
+            if model_card is not None:
+                available.add(model_card.relative_to(self.model.path))
+            missing = selected - available
+            if missing:
+                names = ", ".join(sorted(str(path) for path in missing))
+                raise RuntimeError(
+                    f"Selected files are not present in the downloaded model {self.model.repo_id}: {names}"
+                )
+            if model_card is not None and model_card.relative_to(self.model.path) not in selected:
+                model_card = None
+            model_files = [file for file in model_files if file.relative_to(self.model.path) in selected]
         filtered_model_files = [file for file in model_files if self._should_include(file.relative_to(self.model.path))]
 
         logger.info(f"Adding model files from {self.model.path} to {self.layout_dir} now")

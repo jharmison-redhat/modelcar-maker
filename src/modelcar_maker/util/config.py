@@ -106,8 +106,7 @@ def validate_models_section(models: Mapping[str, Any]) -> None:
             continue
         if not isinstance(value, dict):
             raise ValueError(
-                f"Model entry '{key}' in the models config must be a table of model options, not "
-                f"{type(value).__name__}"
+                f"Model entry '{key}' in the models config must be a table of model options, not {type(value).__name__}"
             )
         _validate_entry(key, value)
 
@@ -121,7 +120,7 @@ def resolve_model_entry(models: Mapping[str, Any], key: str) -> ModelEntry:
         return ModelEntry(key=key, repo_id=key)
     if not isinstance(entry, dict):
         raise ValueError(
-            f"Model entry '{key}' in the models config must be a table of model options, not " f"{type(entry).__name__}"
+            f"Model entry '{key}' in the models config must be a table of model options, not {type(entry).__name__}"
         )
     _validate_entry(key, entry)
     tag = entry.get("tag")

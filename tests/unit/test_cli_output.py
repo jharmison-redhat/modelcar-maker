@@ -33,7 +33,7 @@ class FakeModel:
     cleanup_error = False
     progress_values: list[bool] = []
 
-    def __init__(self, repo_id, files):
+    def __init__(self, repo_id, files, retain_files=None, retain_whole_repo=False):
         self.repo_id = repo_id
         self.path = Path(repo_id)
 
