@@ -16,6 +16,7 @@ verbosity: 0
 
 models: [] # array of Hugging Face repo IDs, modelcar-maker settings for each model, etc.
 # - repo: unsloth/Qwen3.5-9B-MTP-GGUF
+#   name: qwen3-5-9b-mtp # optional: config key for this model (and its derived tag) when it differs from repo
 #   files:
 #     - README.md
 #     - Qwen3.5-9B-Q4_K_S.gguf

@@ -92,8 +92,13 @@ underscores. For example:
 | `MODELCAR_MAKER_IMAGE__PUSH`     | `image.push`     |
 | `MODELCAR_MAKER_MODELS__DEFAULT` | `models.default` |
 
-Models may have additional configuration applied to them by using the model repository ID in a subkey under the `models`
-section of the config. This allows mapping tags and file lists to specific models via config.
+Models may have additional configuration applied to them by using a subkey under the `models` section of the config.
+Each entry is keyed by a model key and supports the options `repo_id` (the Hugging Face repository to download,
+defaulting to the model key), `files` (a list of repository paths to include, defaulting to the whole repository), and
+`tag` (the image tag to build, defaulting to the normalized model key with `-modelcar` appended, as described in
+[Usage](#usage)). Entries are looked up by model key: `models.default` lists model keys, and a listed key without its
+own entry is treated as a Hugging Face repository ID. The `cleanup` control key sets the default for the
+`--model-clean-up` option.
 
 **Example `config.toml`:**
 
@@ -112,7 +117,31 @@ default = [
 "unsloth/Qwen3.5-9B-MTP-GGUF".tag = "unsloth--qwen3_5-9b-q4_k_s-modelcar"
 ```
 
-Setting default models allows running `modelcar-maker` with no arguments to build all listed models.
+Setting default models allows running `modelcar-maker` with no arguments to build all listed models. One repository can
+also feed multiple modelcar images with different file selections, since entries with distinct model keys get distinct
+derived tags:
+
+```toml
+[models]
+default = ["org/repo", "repo-slim"]
+
+"org/repo".files = ["config.json", "model.safetensors"]
+"repo-slim".repo_id = "org/repo"
+"repo-slim".files = ["README.md", "model-q4_k_s.gguf"]
+```
+
+The entries above build `org--repo-modelcar` and `repo-slim-modelcar` respectively; an explicit `tag` on either entry
+overrides its derived tag. The whole `models` section is validated before any download begins: every entry must be a
+table, only the `repo_id`, `files`, and `tag` options are recognized, and model entries may not be named `default` or
+`cleanup`.
+
+The model directory for each repository is a cache shared by every config entry referencing that repository: it retains
+the union of all their `files` selections (the whole repository, if any entry omits `files`), so files used by more than
+one entry are downloaded once and not re-fetched while the repository's HEAD is unchanged. Files referenced by the
+config but no longer present in the repository are dropped with a warning, so a stale entry does not fail an unrelated
+entry's build (the stale entry itself still fails when it is built). The `--files` option overrides the build selection
+of every model in the invocation, while the download set always follows the config-wide union. For aliased entries,
+image labels carry the resolved Hugging Face repository ID rather than the model key.
 
 ## Running as a Container
 
@@ -160,7 +189,9 @@ helm show values oci://ghcr.io/jharmison-redhat/modelcar-maker-chart
 ```
 
 A minimal `values.yaml` to publish a few models to an ImageStream in an OpenShift cluster might look like this (but
-probably with a real HF_TOKEN specified):
+probably with a real HF_TOKEN specified). Each model entry may also set an optional `name`, used as the config key (and
+derived tag) for that model when it differs from `repo`, which allows several entries to share one repository with
+different `files`:
 
 ```yaml
 ---
