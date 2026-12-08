@@ -1,4 +1,8 @@
+from .config import ModelEntry
+from .config import resolve_model_entries
+from .config import resolve_model_entry
 from .config import settings
+from .config import validate_models_section
 from .helpers import Truthy
 from .helpers import atomic_replace_directory
 from .helpers import cleanup
@@ -10,6 +14,7 @@ from .logging import logger
 from .logging import make_logger
 
 __all__ = [
+    "ModelEntry",
     "Truthy",
     "atomic_replace_directory",
     "cleanup",
@@ -17,7 +22,10 @@ __all__ = [
     "make_logger",
     "normalize",
     "remove_path",
+    "resolve_model_entries",
+    "resolve_model_entry",
     "seed_directory",
     "settings",
+    "validate_models_section",
     "walk",
 ]

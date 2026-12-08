@@ -17,6 +17,7 @@ from ..image import SaCredentials
 from ..image import Skopeo
 from ..model import Model
 from ..util import make_logger
+from ..util import resolve_model_entries
 from ..util import settings
 
 console = Console(soft_wrap=True)
@@ -236,6 +237,7 @@ def build(
                 raise ValueError(f"Specifying a single tag ({tag}) with multiple models ({models}) is invalid")
         else:
             models = [repo_id]
+        entries = resolve_model_entries(settings.models, models)
     except Exception as error:
         if output == "json":
             typer.echo(
@@ -272,8 +274,9 @@ def build(
     operation_error: str | None = None
 
     logger.info(f"Processing the following model repo_id list: {models}")
-    for repo_id in models:
+    for model_key in models:
         model_started = time.monotonic()
+        entry = entries[model_key]
         model: Optional[Model] = None
         image: Optional[ModelcarImage] = None
         result_status = "success"
@@ -283,10 +286,10 @@ def build(
         digest: str | None = None
         pushed_digest: str | None = None
         try:
-            _emit(f"Processing {repo_id}", text_output)
-            model_files = files if files else settings.models.get(repo_id, {}).get("files", [])
-            model = Model(repo_id=repo_id, files=model_files)
-            modelcar_tag = tag if tag is not None else settings.models.get(repo_id, {}).get("tag")
+            _emit(f"Processing {model_key}", text_output)
+            model_files = files if files else entry.files
+            model = Model(repo_id=entry.repo_id, files=model_files)
+            modelcar_tag = tag if tag is not None else entry.tag
             image = ModelcarImage(
                 base_image=base, skopeo=skopeo, model=model, registry=registry, repository=repository, tag=modelcar_tag
             )
@@ -302,7 +305,7 @@ def build(
                         operation_error = f"Failed to prepare shared base image cache for {base_image}: {error}"
                         raise RuntimeError(operation_error) from error
                     base_prepared = True
-                _emit(f"Downloading {repo_id} to {model.path}", text_output)
+                _emit(f"Downloading {entry.repo_id} to {model.path}", text_output)
                 download = model.download(progress=sys.stderr.isatty() and output == "text" and not quiet)
                 _emit(f"Building {image.tagged_image} in {image.layout_dir}", text_output)
                 build_stats = image.build()
@@ -313,16 +316,16 @@ def build(
         except Exception as error:
             primary_error = error
             result_status = "failed"
-            logger.error("Failed processing %s: %s", repo_id, error)
+            logger.error("Failed processing %s: %s", entry.repo_id, error)
         finally:
             cleanup_errors = _requested_cleanup(image, model, image_cleanup, model_cleanup)
         for cleanup_error in cleanup_errors:
-            logger.error("Failed processing %s: %s", repo_id, cleanup_error)
+            logger.error("Failed processing %s: %s", entry.repo_id, cleanup_error)
         if primary_error is None and cleanup_errors:
             result_status = "failed"
         results.append(
             ModelResult(
-                repo_id=repo_id,
+                repo_id=entry.repo_id,
                 status=result_status,
                 duration_seconds=time.monotonic() - model_started,
                 error=str(primary_error) if primary_error is not None else "; ".join(cleanup_errors) or None,
